@@ -10,8 +10,13 @@ on:
       - master
   workflow_dispatch:
     inputs:
-      jobs:
-        description: 'Parallel compile jobs (blank = auto from runner RAM/CPU)'
+      fresh:
+        description: 'Ignore any saved checkpoint and start from scratch'
+        type: boolean
+        required: false
+        default: false
+      resume_run_id:
+        description: 'Optional workflow run ID to resume from'
         type: string
         required: false
         default: ''
@@ -25,110 +30,620 @@ on:
 
 permissions:
   contents: write
+  actions: write
+
+env:
+  AERIUM_FLAVOR: core
+  AERIUM_UI_DIR: ''
+  AERIUM_APK_BASE: aerium-core
+  AERIUM_APK_SUFFIX: debug
+  AERIUM_SIGNING_MODE: debug
+  AERIUM_SKIP_DEBUG_ARCHIVE: '1'
+  AERIUM_TARGET_CPU: arm
+  AERIUM_EXTRA_ARGS: ${{ inputs.pgo_phase == '0' && 'chrome_pgo_phase = 0' || '' }}
 
 concurrency:
   group: armv7a-release-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
-  build-armv7a:
-    name: Build & Release ARMv7-A Debug APK
-    runs-on: ${{ vars.AERIUM_ARMV7_RUNNER || 'ubuntu-24.04' }}
-    timeout-minutes: 360
-    defaults:
-      run:
-        working-directory: aerium-browser-core
-    env:
-      AERIUM_TARGET_CPU: arm
-      AERIUM_FLAVOR: core
-      AERIUM_UI_DIR: ''
-      AERIUM_APK_BASE: aerium-core
-      AERIUM_APK_SUFFIX: debug
-      AERIUM_SIGNING_MODE: debug
-      AERIUM_SKIP_DEBUG_ARCHIVE: '1'
-      NINJA_JOBS: ${{ inputs.jobs || '' }}
-      NINJA_KEEP_GOING: '0'
+  build-1:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    continue-on-error: true
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+      deterministic: ${{ steps.stage.outputs.deterministic }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
+      - uses: actions/checkout@v5
         with:
           submodules: false
-
-      - name: Maximize disk and swap on GitHub-hosted runner
-        if: runner.environment == 'github-hosted'
-        uses: easimon/maximize-build-space@v10
-        with:
-          root-reserve-mb: '16384'
-          temp-reserve-mb: '2048'
-          swap-size-mb: '6144'
-          remove-dotnet: 'true'
-          remove-android: 'true'
-          remove-haskell: 'true'
-          remove-codeql: 'true'
-          remove-docker-images: 'true'
-          build-mount-path: '${{ github.workspace }}/aerium-browser-core/chromium'
-
-      - name: Reclaim extra root disk space
-        if: runner.environment == 'github-hosted'
+      - name: Stage aerium-browser-core at workspace root
         shell: bash
         run: |
-          for d in /opt/hostedtoolcache /usr/local/share/powershell /usr/share/swift; do
-            [ -e "$d" ] && sudo rm -rf "$d"
+          set -euo pipefail
+          rm -rf .github/actions .github/scripts
+          mkdir -p .github
+          cp -a aerium-browser-core/.github/actions aerium-browser-core/.github/scripts .github/
+          for item in api apply.sh args.gn bridge build.sh chromium.pin defaults lib.sh patches refresh.py tools; do
+            rm -rf "$item"
+            cp -a "aerium-browser-core/$item" "$item"
           done
-          sudo apt-get clean || true
-          df -h /
+      - name: Stage 1
+        id: stage
+        uses: ./aerium-browser-core/.github/actions/stage
+        with:
+          finished: 'false'
+          from_artifact: ${{ inputs.fresh == true && 'never' || 'auto' }}
+          restore_run_id: ${{ inputs.resume_run_id || '' }}
+          arch: 'arm'
 
-      - name: Validate build scripts and configure options
-        id: meta
+  build-2:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    continue-on-error: true
+    needs: build-1
+    if: ${{ !cancelled() && needs.build-1.result != 'skipped' && needs.build-1.outputs.deterministic != 'true' && needs.build-1.outputs.finished != 'true' }}
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+      deterministic: ${{ steps.stage.outputs.deterministic }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: false
+      - name: Stage aerium-browser-core at workspace root
         shell: bash
         run: |
           set -euo pipefail
-          chmod +x ./build.sh ./apply.sh
-          bash -n ./build.sh
-          bash -n ./lib.sh
-          VERSION="$(tr -d '[:space:]' < chromium.pin)"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "tag=armv7a-v${VERSION}-b${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
-          if [ "${{ inputs.pgo_phase || '2' }}" = "0" ]; then
-            echo "AERIUM_EXTRA_ARGS=chrome_pgo_phase = 0" >> "$GITHUB_ENV"
+          rm -rf .github/actions .github/scripts
+          mkdir -p .github
+          cp -a aerium-browser-core/.github/actions aerium-browser-core/.github/scripts .github/
+          for item in api apply.sh args.gn bridge build.sh chromium.pin defaults lib.sh patches refresh.py tools; do
+            rm -rf "$item"
+            cp -a "aerium-browser-core/$item" "$item"
+          done
+      - name: Stage 2
+        id: stage
+        uses: ./aerium-browser-core/.github/actions/stage
+        with:
+          finished: ${{ needs.build-1.outputs.finished }}
+          from_artifact: 'auto'
+          restore_run_id: ${{ inputs.resume_run_id || '' }}
+          arch: 'arm'
+
+  build-3:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    continue-on-error: true
+    needs: build-2
+    if: ${{ !cancelled() && needs.build-2.result != 'skipped' && needs.build-2.outputs.deterministic != 'true' && needs.build-2.outputs.finished != 'true' }}
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+      deterministic: ${{ steps.stage.outputs.deterministic }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: false
+      - name: Stage aerium-browser-core at workspace root
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf .github/actions .github/scripts
+          mkdir -p .github
+          cp -a aerium-browser-core/.github/actions aerium-browser-core/.github/scripts .github/
+          for item in api apply.sh args.gn bridge build.sh chromium.pin defaults lib.sh patches refresh.py tools; do
+            rm -rf "$item"
+            cp -a "aerium-browser-core/$item" "$item"
+          done
+      - name: Stage 3
+        id: stage
+        uses: ./aerium-browser-core/.github/actions/stage
+        with:
+          finished: ${{ needs.build-2.outputs.finished }}
+          from_artifact: 'auto'
+          restore_run_id: ${{ inputs.resume_run_id || '' }}
+          arch: 'arm'
+
+  build-4:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    continue-on-error: true
+    needs: build-3
+    if: ${{ !cancelled() && needs.build-3.result != 'skipped' && needs.build-3.outputs.deterministic != 'true' && needs.build-3.outputs.finished != 'true' }}
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+      deterministic: ${{ steps.stage.outputs.deterministic }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: false
+      - name: Stage aerium-browser-core at workspace root
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf .github/actions .github/scripts
+          mkdir -p .github
+          cp -a aerium-browser-core/.github/actions aerium-browser-core/.github/scripts .github/
+          for item in api apply.sh args.gn bridge build.sh chromium.pin defaults lib.sh patches refresh.py tools; do
+            rm -rf "$item"
+            cp -a "aerium-browser-core/$item" "$item"
+          done
+      - name: Stage 4
+        id: stage
+        uses: ./aerium-browser-core/.github/actions/stage
+        with:
+          finished: ${{ needs.build-3.outputs.finished }}
+          from_artifact: 'auto'
+          restore_run_id: ${{ inputs.resume_run_id || '' }}
+          arch: 'arm'
+
+  build-5:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    continue-on-error: true
+    needs: build-4
+    if: ${{ !cancelled() && needs.build-4.result != 'skipped' && needs.build-4.outputs.deterministic != 'true' && needs.build-4.outputs.finished != 'true' }}
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+      deterministic: ${{ steps.stage.outputs.deterministic }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: false
+      - name: Stage aerium-browser-core at workspace root
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf .github/actions .github/scripts
+          mkdir -p .github
+          cp -a aerium-browser-core/.github/actions aerium-browser-core/.github/scripts .github/
+          for item in api apply.sh args.gn bridge build.sh chromium.pin defaults lib.sh patches refresh.py tools; do
+            rm -rf "$item"
+            cp -a "aerium-browser-core/$item" "$item"
+          done
+      - name: Stage 5
+        id: stage
+        uses: ./aerium-browser-core/.github/actions/stage
+        with:
+          finished: ${{ needs.build-4.outputs.finished }}
+          from_artifact: 'auto'
+          restore_run_id: ${{ inputs.resume_run_id || '' }}
+          arch: 'arm'
+
+  build-6:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    continue-on-error: true
+    needs: build-5
+    if: ${{ !cancelled() && needs.build-5.result != 'skipped' && needs.build-5.outputs.deterministic != 'true' && needs.build-5.outputs.finished != 'true' }}
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+      deterministic: ${{ steps.stage.outputs.deterministic }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: false
+      - name: Stage aerium-browser-core at workspace root
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf .github/actions .github/scripts
+          mkdir -p .github
+          cp -a aerium-browser-core/.github/actions aerium-browser-core/.github/scripts .github/
+          for item in api apply.sh args.gn bridge build.sh chromium.pin defaults lib.sh patches refresh.py tools; do
+            rm -rf "$item"
+            cp -a "aerium-browser-core/$item" "$item"
+          done
+      - name: Stage 6
+        id: stage
+        uses: ./aerium-browser-core/.github/actions/stage
+        with:
+          finished: ${{ needs.build-5.outputs.finished }}
+          from_artifact: 'auto'
+          restore_run_id: ${{ inputs.resume_run_id || '' }}
+          arch: 'arm'
+
+  build-7:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    continue-on-error: true
+    needs: build-6
+    if: ${{ !cancelled() && needs.build-6.result != 'skipped' && needs.build-6.outputs.deterministic != 'true' && needs.build-6.outputs.finished != 'true' }}
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+      deterministic: ${{ steps.stage.outputs.deterministic }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: false
+      - name: Stage aerium-browser-core at workspace root
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf .github/actions .github/scripts
+          mkdir -p .github
+          cp -a aerium-browser-core/.github/actions aerium-browser-core/.github/scripts .github/
+          for item in api apply.sh args.gn bridge build.sh chromium.pin defaults lib.sh patches refresh.py tools; do
+            rm -rf "$item"
+            cp -a "aerium-browser-core/$item" "$item"
+          done
+      - name: Stage 7
+        id: stage
+        uses: ./aerium-browser-core/.github/actions/stage
+        with:
+          finished: ${{ needs.build-6.outputs.finished }}
+          from_artifact: 'auto'
+          restore_run_id: ${{ inputs.resume_run_id || '' }}
+          arch: 'arm'
+
+  build-8:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    continue-on-error: true
+    needs: build-7
+    if: ${{ !cancelled() && needs.build-7.result != 'skipped' && needs.build-7.outputs.deterministic != 'true' && needs.build-7.outputs.finished != 'true' }}
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+      deterministic: ${{ steps.stage.outputs.deterministic }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: false
+      - name: Stage aerium-browser-core at workspace root
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf .github/actions .github/scripts
+          mkdir -p .github
+          cp -a aerium-browser-core/.github/actions aerium-browser-core/.github/scripts .github/
+          for item in api apply.sh args.gn bridge build.sh chromium.pin defaults lib.sh patches refresh.py tools; do
+            rm -rf "$item"
+            cp -a "aerium-browser-core/$item" "$item"
+          done
+      - name: Stage 8
+        id: stage
+        uses: ./aerium-browser-core/.github/actions/stage
+        with:
+          finished: ${{ needs.build-7.outputs.finished }}
+          from_artifact: 'auto'
+          restore_run_id: ${{ inputs.resume_run_id || '' }}
+          arch: 'arm'
+
+  build-9:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    continue-on-error: true
+    needs: build-8
+    if: ${{ !cancelled() && needs.build-8.result != 'skipped' && needs.build-8.outputs.deterministic != 'true' && needs.build-8.outputs.finished != 'true' }}
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+      deterministic: ${{ steps.stage.outputs.deterministic }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: false
+      - name: Stage aerium-browser-core at workspace root
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf .github/actions .github/scripts
+          mkdir -p .github
+          cp -a aerium-browser-core/.github/actions aerium-browser-core/.github/scripts .github/
+          for item in api apply.sh args.gn bridge build.sh chromium.pin defaults lib.sh patches refresh.py tools; do
+            rm -rf "$item"
+            cp -a "aerium-browser-core/$item" "$item"
+          done
+      - name: Stage 9
+        id: stage
+        uses: ./aerium-browser-core/.github/actions/stage
+        with:
+          finished: ${{ needs.build-8.outputs.finished }}
+          from_artifact: 'auto'
+          restore_run_id: ${{ inputs.resume_run_id || '' }}
+          arch: 'arm'
+
+  build-10:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    continue-on-error: true
+    needs: build-9
+    if: ${{ !cancelled() && needs.build-9.result != 'skipped' && needs.build-9.outputs.deterministic != 'true' && needs.build-9.outputs.finished != 'true' }}
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+      deterministic: ${{ steps.stage.outputs.deterministic }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: false
+      - name: Stage aerium-browser-core at workspace root
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf .github/actions .github/scripts
+          mkdir -p .github
+          cp -a aerium-browser-core/.github/actions aerium-browser-core/.github/scripts .github/
+          for item in api apply.sh args.gn bridge build.sh chromium.pin defaults lib.sh patches refresh.py tools; do
+            rm -rf "$item"
+            cp -a "aerium-browser-core/$item" "$item"
+          done
+      - name: Stage 10
+        id: stage
+        uses: ./aerium-browser-core/.github/actions/stage
+        with:
+          finished: ${{ needs.build-9.outputs.finished }}
+          from_artifact: 'auto'
+          restore_run_id: ${{ inputs.resume_run_id || '' }}
+          arch: 'arm'
+
+  build-11:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    continue-on-error: true
+    needs: build-10
+    if: ${{ !cancelled() && needs.build-10.result != 'skipped' && needs.build-10.outputs.deterministic != 'true' && needs.build-10.outputs.finished != 'true' }}
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+      deterministic: ${{ steps.stage.outputs.deterministic }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: false
+      - name: Stage aerium-browser-core at workspace root
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf .github/actions .github/scripts
+          mkdir -p .github
+          cp -a aerium-browser-core/.github/actions aerium-browser-core/.github/scripts .github/
+          for item in api apply.sh args.gn bridge build.sh chromium.pin defaults lib.sh patches refresh.py tools; do
+            rm -rf "$item"
+            cp -a "aerium-browser-core/$item" "$item"
+          done
+      - name: Stage 11
+        id: stage
+        uses: ./aerium-browser-core/.github/actions/stage
+        with:
+          finished: ${{ needs.build-10.outputs.finished }}
+          from_artifact: 'auto'
+          restore_run_id: ${{ inputs.resume_run_id || '' }}
+          arch: 'arm'
+
+  build-12:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    continue-on-error: true
+    needs: build-11
+    if: ${{ !cancelled() && needs.build-11.result != 'skipped' && needs.build-11.outputs.deterministic != 'true' && needs.build-11.outputs.finished != 'true' }}
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+      deterministic: ${{ steps.stage.outputs.deterministic }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: false
+      - name: Stage aerium-browser-core at workspace root
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf .github/actions .github/scripts
+          mkdir -p .github
+          cp -a aerium-browser-core/.github/actions aerium-browser-core/.github/scripts .github/
+          for item in api apply.sh args.gn bridge build.sh chromium.pin defaults lib.sh patches refresh.py tools; do
+            rm -rf "$item"
+            cp -a "aerium-browser-core/$item" "$item"
+          done
+      - name: Stage 12
+        id: stage
+        uses: ./aerium-browser-core/.github/actions/stage
+        with:
+          finished: ${{ needs.build-11.outputs.finished }}
+          from_artifact: 'auto'
+          restore_run_id: ${{ inputs.resume_run_id || '' }}
+          arch: 'arm'
+
+  build-13:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    continue-on-error: true
+    needs: build-12
+    if: ${{ !cancelled() && needs.build-12.result != 'skipped' && needs.build-12.outputs.deterministic != 'true' && needs.build-12.outputs.finished != 'true' }}
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+      deterministic: ${{ steps.stage.outputs.deterministic }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: false
+      - name: Stage aerium-browser-core at workspace root
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf .github/actions .github/scripts
+          mkdir -p .github
+          cp -a aerium-browser-core/.github/actions aerium-browser-core/.github/scripts .github/
+          for item in api apply.sh args.gn bridge build.sh chromium.pin defaults lib.sh patches refresh.py tools; do
+            rm -rf "$item"
+            cp -a "aerium-browser-core/$item" "$item"
+          done
+      - name: Stage 13
+        id: stage
+        uses: ./aerium-browser-core/.github/actions/stage
+        with:
+          finished: ${{ needs.build-12.outputs.finished }}
+          from_artifact: 'auto'
+          restore_run_id: ${{ inputs.resume_run_id || '' }}
+          arch: 'arm'
+
+  build-14:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    continue-on-error: true
+    needs: build-13
+    if: ${{ !cancelled() && needs.build-13.result != 'skipped' && needs.build-13.outputs.deterministic != 'true' && needs.build-13.outputs.finished != 'true' }}
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+      deterministic: ${{ steps.stage.outputs.deterministic }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: false
+      - name: Stage aerium-browser-core at workspace root
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf .github/actions .github/scripts
+          mkdir -p .github
+          cp -a aerium-browser-core/.github/actions aerium-browser-core/.github/scripts .github/
+          for item in api apply.sh args.gn bridge build.sh chromium.pin defaults lib.sh patches refresh.py tools; do
+            rm -rf "$item"
+            cp -a "aerium-browser-core/$item" "$item"
+          done
+      - name: Stage 14
+        id: stage
+        uses: ./aerium-browser-core/.github/actions/stage
+        with:
+          finished: ${{ needs.build-13.outputs.finished }}
+          from_artifact: 'auto'
+          restore_run_id: ${{ inputs.resume_run_id || '' }}
+          arch: 'arm'
+
+  build-15:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    continue-on-error: true
+    needs: build-14
+    if: ${{ !cancelled() && needs.build-14.result != 'skipped' && needs.build-14.outputs.deterministic != 'true' && needs.build-14.outputs.finished != 'true' }}
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+      deterministic: ${{ steps.stage.outputs.deterministic }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: false
+      - name: Stage aerium-browser-core at workspace root
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf .github/actions .github/scripts
+          mkdir -p .github
+          cp -a aerium-browser-core/.github/actions aerium-browser-core/.github/scripts .github/
+          for item in api apply.sh args.gn bridge build.sh chromium.pin defaults lib.sh patches refresh.py tools; do
+            rm -rf "$item"
+            cp -a "aerium-browser-core/$item" "$item"
+          done
+      - name: Stage 15
+        id: stage
+        uses: ./aerium-browser-core/.github/actions/stage
+        with:
+          finished: ${{ needs.build-14.outputs.finished }}
+          from_artifact: 'auto'
+          restore_run_id: ${{ inputs.resume_run_id || '' }}
+          arch: 'arm'
+
+  build-16:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    continue-on-error: true
+    needs: build-15
+    if: ${{ !cancelled() && needs.build-15.result != 'skipped' && needs.build-15.outputs.deterministic != 'true' && needs.build-15.outputs.finished != 'true' }}
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+      deterministic: ${{ steps.stage.outputs.deterministic }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: false
+      - name: Stage aerium-browser-core at workspace root
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf .github/actions .github/scripts
+          mkdir -p .github
+          cp -a aerium-browser-core/.github/actions aerium-browser-core/.github/scripts .github/
+          for item in api apply.sh args.gn bridge build.sh chromium.pin defaults lib.sh patches refresh.py tools; do
+            rm -rf "$item"
+            cp -a "aerium-browser-core/$item" "$item"
+          done
+      - name: Stage 16
+        id: stage
+        uses: ./aerium-browser-core/.github/actions/stage
+        with:
+          finished: ${{ needs.build-15.outputs.finished }}
+          from_artifact: 'auto'
+          restore_run_id: ${{ inputs.resume_run_id || '' }}
+          arch: 'arm'
+
+  publish:
+    name: Publish Release & Delete Temporary Checkpoints
+    runs-on: ubuntu-24.04
+    needs: [build-1, build-2, build-3, build-4, build-5, build-6, build-7, build-8, build-9, build-10, build-11, build-12, build-13, build-14, build-15, build-16]
+    if: ${{ !cancelled() }}
+    steps:
+      - name: Check build completion
+        id: status
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ (needs.build-1.outputs.finished == 'true' || needs.build-2.outputs.finished == 'true' || needs.build-3.outputs.finished == 'true' || needs.build-4.outputs.finished == 'true' || needs.build-5.outputs.finished == 'true' || needs.build-6.outputs.finished == 'true' || needs.build-7.outputs.finished == 'true' || needs.build-8.outputs.finished == 'true' || needs.build-9.outputs.finished == 'true' || needs.build-10.outputs.finished == 'true' || needs.build-11.outputs.finished == 'true' || needs.build-12.outputs.finished == 'true' || needs.build-13.outputs.finished == 'true' || needs.build-14.outputs.finished == 'true' || needs.build-15.outputs.finished == 'true' || needs.build-16.outputs.finished == 'true') && 'true' || 'false' }}" != "true" ]; then
+            echo 'Build did not finish yet. Check the last failed stage log for any compile error, or dispatch the workflow again to resume from the saved checkpoint.'
+            exit 1
           fi
-          free -h || true
-          nproc || true
-          df -h . || true
+          echo 'finished=true' >> "$GITHUB_OUTPUT"
 
-      - name: Build optimized ARMv7-A debug APK
-        shell: bash
-        run: ./build.sh
+      - name: Download finished APK
+        uses: actions/download-artifact@v5
+        with:
+          name: aerium-android-arm
+          path: release
 
-      - name: Prepare release checksum
+      - name: Resolve version and checksum
+        id: ver
         shell: bash
         run: |
           set -euo pipefail
+          V="$(tr -d '[:space:]' < release/version.txt)"
           cd release
           ls -lh *-armeabi-v7a-debug.apk
           sha256sum *-armeabi-v7a-debug.apk > SHA256SUMS.txt
           cat SHA256SUMS.txt
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "tag=armv7a-v${V}-b${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
 
       - name: Publish debug APK to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           token: ${{ github.token }}
-          tag_name: ${{ steps.meta.outputs.tag }}
+          tag_name: ${{ steps.ver.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: Aerium Core ${{ steps.meta.outputs.version }} (ARMv7-A debug, build ${{ github.run_number }})
+          name: Aerium Core ${{ steps.ver.outputs.version }} (ARMv7-A debug, build ${{ github.run_number }})
           body: |
-            Automated 32-bit Android (`armeabi-v7a`) debug-signed build of `aerium-browser-core`.
+            Automated multi-stage 32-bit Android (`armeabi-v7a`) debug-signed build of `aerium-browser-core`.
 
-            - **Chromium version**: `${{ steps.meta.outputs.version }}`
+            - **Chromium version**: `${{ steps.ver.outputs.version }}`
             - **Target ABI**: `armeabi-v7a` (`arm_version = 7`, `arm_arch = "armv7-a"`, `arm_use_thumb = true`, NEON enabled)
             - **Optimizations**: `is_official_build = true`, ThinLTO, `-Os` + MLGO `arm32-size`, PGO phase `${{ inputs.pgo_phase || '2' }}` (`android-arm32.pgo.txt`), 32-bit memory-aware feature defaults (patch `0053` + `aerium_defaults.cc`)
             - **Signing**: Generated Android debug keystore (no secrets required)
             - **Minimum Android version**: Android 10 (API 29)
-            - **Artifacts**: Direct GitHub Release assets only (no GitHub Actions artifacts uploaded)
+            - **Cleanup**: All temporary build checkpoints were deleted after publishing this release.
           prerelease: true
           draft: false
           make_latest: false
           fail_on_unmatched_files: true
           files: |
-            aerium-browser-core/release/*-armeabi-v7a-debug.apk
-            aerium-browser-core/release/SHA256SUMS.txt
+            release/*-armeabi-v7a-debug.apk
+            release/SHA256SUMS.txt
+
+      - name: Delete all temporary Actions artifacts for this run
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
+            --jq '.artifacts[] | select(.expired == false) | .id' \
+            | while read -r artifact_id; do
+                [ -n "$artifact_id" ] || continue
+                echo "Deleting temporary artifact $artifact_id"
+                gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id" || true
+              done

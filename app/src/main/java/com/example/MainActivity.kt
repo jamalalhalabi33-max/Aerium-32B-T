@@ -72,9 +72,9 @@ private val portSections = listOf(
     icon = Icons.Outlined.WarningAmber,
     tag = "section_limitations",
     bullets = listOf(
-      "Push workflow: .github/workflows/build-armv7a-release.yml (and inside aerium-browser-core/)",
-      "Uploads *-armeabi-v7a-debug.apk + SHA256SUMS.txt directly to GitHub Releases (no Actions artifacts)",
-      "Cold Chromium builds usually exceed the 6h free ubuntu-24.04 limit without checkpoints; set AERIUM_ARMV7_RUNNER to a larger/self-hosted runner",
+      "Push workflow: .github/workflows/build-armv7a-release.yml (16 auto-resuming stages on free ubuntu-24.04)",
+      "Publishes *-armeabi-v7a-debug.apk + SHA256SUMS.txt directly to GitHub Releases and deletes all temporary checkpoints afterward",
+      "Requires a public GitHub repo for free unlimited runner minutes and temporary checkpoint storage",
       "Minimum Android version is API 29 (Android 10) and NEON is required",
       "Core-only open-source build (private aerium-browser-ui repo excluded)"
     ),
