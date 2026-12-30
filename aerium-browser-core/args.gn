@@ -1,0 +1,38 @@
+# Copyright 2026 Aerium Browser
+# SPDX-License-Identifier: GPL-3.0-only
+
+target_os = "android"
+target_cpu = "arm"
+arm_version = 7
+arm_arch = "armv7-a"
+arm_use_thumb = true
+is_desktop_android = true
+chrome_public_manifest_package = "com.aeriumbrowser.core"
+
+is_official_build = true
+is_debug = false
+is_component_build = false
+dcheck_always_on = false
+symbol_level = 0
+blink_symbol_level = 0
+v8_symbol_level = 0
+# Explicitly force PGO phase 2: Chromium sets is_high_end_android = false for
+# target_cpu = "arm", so it would otherwise default chrome_pgo_phase to 0.
+# build/config/compiler/pgo/BUILD.gn maps android+arm to android-arm32.pgo.txt.
+chrome_pgo_phase = 2
+use_siso = true
+
+disable_fieldtrial_testing_config = true
+enable_reporting = false
+use_mlkit_for_aicore = false
+proprietary_codecs = true
+ffmpeg_branding = "Chrome"
+
+enable_vr = false
+enable_arcore = false
+enable_openxr = false
+enable_cardboard = false
+enable_remoting = false
+build_contextual_search = false
+rtc_build_examples = false
+use_errorprone_java_compiler = false

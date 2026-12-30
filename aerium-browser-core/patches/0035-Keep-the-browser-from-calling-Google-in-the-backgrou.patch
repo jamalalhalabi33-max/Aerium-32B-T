@@ -1,0 +1,204 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: fatih-gh <fatih@aeriumbrowser.com>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: [PATCH] Keep the browser from calling Google in the background
+
+---
+ .../browser/chrome_content_browser_client.cc  |  4 +-
+ ..._button_group_preload_pages_preference.xml |  4 +-
+ .../xml/extended_preloading_preferences.xml   |  8 --
+ .../xml/standard_preloading_preferences.xml   |  8 --
+ services/network/url_loader_factory.cc        | 90 +++++++++++++++++++
+ 5 files changed, 93 insertions(+), 21 deletions(-)
+
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index a9ea65b8502ea63ee34c375fb21bf88639466fc7..6ee44066f9c9a91ccfceb94f62fb689fb704b3c7 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -10254,9 +10254,7 @@ ChromeContentBrowserClient::GetOverrideValueForStaticStorageQuota(
+ }
+ 
+ std::string ChromeContentBrowserClient::GetDnsTxtResolverUrlPrefix() {
+-  static constexpr char kGoogleDnsResolverUrl[] =
+-      "https://dns.google/resolve?type=txt&do=1&name=";
+-  return kGoogleDnsResolverUrl;
++  return std::string();
+ }
+ 
+ bool ChromeContentBrowserClient::ShouldAllowPrefetchRedirection(
+diff --git a/chrome/browser/prefetch/android/java/res/layout/radio_button_group_preload_pages_preference.xml b/chrome/browser/prefetch/android/java/res/layout/radio_button_group_preload_pages_preference.xml
+index 18e7bfb81bb24984836cec47b80ad6f226bdefdb..781b6718620c6c3a3d5e88b8a1bf6c0410ae46e8 100644
+--- a/chrome/browser/prefetch/android/java/res/layout/radio_button_group_preload_pages_preference.xml
++++ b/chrome/browser/prefetch/android/java/res/layout/radio_button_group_preload_pages_preference.xml
+@@ -24,13 +24,13 @@ found in the LICENSE file.
+         android:layout_width="match_parent"
+         android:layout_height="wrap_content"
+         app:primaryText="@string/preload_pages_standard_preloading_title"
+-        app:descriptionText="@string/preload_pages_standard_preloading_summary" />
++        app:descriptionText="@string/preload_pages_standard_preloading_bullet_one" />
+ 
+     <org.chromium.components.browser_ui.widget.RadioButtonWithDescriptionAndAuxButton
+         android:id="@+id/extended_preloading"
+         android:layout_width="match_parent"
+         android:layout_height="wrap_content"
+         app:primaryText="@string/preload_pages_extended_preloading_title"
+-        app:descriptionText="@string/preload_pages_extended_preloading_summary" />
++        app:descriptionText="@string/preload_pages_extended_preloading_bullet_one" />
+ 
+ </org.chromium.components.browser_ui.widget.RadioButtonWithDescriptionLayout>
+diff --git a/chrome/browser/prefetch/android/java/res/xml/extended_preloading_preferences.xml b/chrome/browser/prefetch/android/java/res/xml/extended_preloading_preferences.xml
+index 714032545d7b338c81c518101d5ed9a683b03c5c..aebed024639cc38f009f076653cd807971e0700e 100644
+--- a/chrome/browser/prefetch/android/java/res/xml/extended_preloading_preferences.xml
++++ b/chrome/browser/prefetch/android/java/res/xml/extended_preloading_preferences.xml
+@@ -21,12 +21,4 @@ found in the LICENSE file.
+         android:key="bullet_two"
+         android:summary="@string/preload_pages_extended_preloading_bullet_two"
+         app:allowDividerBelow="false" />
+-    <org.chromium.components.browser_ui.settings.TextMessagePreference
+-        android:key="bullet_three"
+-        android:summary="@string/preload_pages_extended_preloading_bullet_three"
+-        app:allowDividerBelow="false" />
+-    <org.chromium.components.browser_ui.settings.TextMessagePreference
+-        android:key="bullet_four"
+-        android:summary="@string/preload_pages_extended_preloading_bullet_four"
+-        app:allowDividerBelow="false" />
+ </PreferenceScreen>
+diff --git a/chrome/browser/prefetch/android/java/res/xml/standard_preloading_preferences.xml b/chrome/browser/prefetch/android/java/res/xml/standard_preloading_preferences.xml
+index 73c838eb79e024bae39e8999e75b8a247f391077..8eafeb1a74259bb4c25be8f1e1a8ec8333d29639 100644
+--- a/chrome/browser/prefetch/android/java/res/xml/standard_preloading_preferences.xml
++++ b/chrome/browser/prefetch/android/java/res/xml/standard_preloading_preferences.xml
+@@ -21,12 +21,4 @@ found in the LICENSE file.
+         android:key="bullet_two"
+         android:summary="@string/preload_pages_standard_preloading_bullet_two"
+         app:allowDividerBelow="false" />
+-    <org.chromium.components.browser_ui.settings.TextMessagePreference
+-        android:key="bullet_three"
+-        android:summary="@string/preload_pages_standard_preloading_bullet_three"
+-        app:allowDividerBelow="false" />
+-    <org.chromium.components.browser_ui.settings.TextMessagePreference
+-        android:key="bullet_four"
+-        android:summary="@string/preload_pages_standard_preloading_bullet_four"
+-        app:allowDividerBelow="false" />
+ </PreferenceScreen>
+diff --git a/services/network/url_loader_factory.cc b/services/network/url_loader_factory.cc
+index 671ebebd7640b805946fad9768590cac5280aae0..df0539117fed8dea4babb087568d0725bda9ac5e 100644
+--- a/services/network/url_loader_factory.cc
++++ b/services/network/url_loader_factory.cc
+@@ -7,6 +7,7 @@
+ #include <memory>
+ #include <optional>
+ #include <string>
++#include <string_view>
+ #include <utility>
+ 
+ #include "base/check_op.h"
+@@ -20,6 +21,7 @@
+ #include "net/cookies/cookie_constants.h"
+ #include "net/cookies/cookie_setting_override.h"
+ #include "net/http/http_request_headers.h"
++#include "net/traffic_annotation/network_traffic_annotation.h"
+ #include "net/url_request/url_request_context.h"
+ #include "net/url_request/url_request_http_transaction_factory_override.h"
+ #include "services/network/cookie_manager.h"
+@@ -78,6 +80,85 @@ ObserverWrapper<T> CreateObserverWrapper(
+       remote_for_fallback_ptr ? remote_for_fallback_ptr.get() : nullptr);
+ }
+ 
++bool AeriumIsGoogleHost(std::string_view host) {
++  static constexpr std::string_view kDomains[] = {
++      "google.com",          "googleapis.com",        "gstatic.com",
++      "gvt1.com",            "gvt2.com",              "gvt3.com",
++      "googleusercontent.com", "ggpht.com",           "google-analytics.com",
++      "googletagmanager.com", "googlesyndication.com", "googleadservices.com",
++      "doubleclick.net",     "app-measurement.com",   "googlezip.net",
++      "chromium-i18n.appspot.com",
++  };
++  for (std::string_view domain : kDomains) {
++    if (host == domain) {
++      return true;
++    }
++    if (host.size() > domain.size() && host.ends_with(domain) &&
++        host[host.size() - domain.size() - 1] == '.') {
++      return true;
++    }
++  }
++  return false;
++}
++
++bool AeriumBlocksBrowserRequest(const ResourceRequest& request,
++                                int32_t annotation) {
++  if (request.mode == mojom::RequestMode::kNavigate) {
++    return false;
++  }
++  const GURL& url = request.url;
++  if (!url.SchemeIsHTTPOrHTTPS()) {
++    return false;
++  }
++  std::string_view host = url.host();
++  if (!AeriumIsGoogleHost(host)) {
++    return false;
++  }
++  static constexpr std::string_view kAllowedHosts[] = {
++      "translate.googleapis.com",      "translate-pa.googleapis.com",
++      "translate.google.com",          "translate.googleusercontent.com",
++      "chromewebstore.google.com",     "chrome.google.com",
++      "chromewebstore.googleapis.com", "clients2.googleusercontent.com",
++  };
++  for (std::string_view allowed : kAllowedHosts) {
++    if (host == allowed) {
++      return false;
++    }
++  }
++  if ((host == "clients2.google.com" || host == "update.googleapis.com") &&
++      url.path().starts_with("/service/update2/crx")) {
++    return false;
++  }
++  if (annotation == net::internal::ComputeAnnotationHash("update_client")) {
++    return request.method != net::HttpRequestHeaders::kGetMethod &&
++           !request.headers.GetHeaderView("X-Goog-Update-Updater")
++                .value_or("")
++                .starts_with("chromiumcrx-");
++  }
++  static constexpr int32_t kAllowed[] = {
++      net::internal::ComputeAnnotationHash("omnibox_suggest"),
++      net::internal::ComputeAnnotationHash("extension_crx_fetcher"),
++      net::internal::ComputeAnnotationHash("extension_manifest_fetcher"),
++      net::internal::ComputeAnnotationHash("webstore_installer"),
++      net::internal::ComputeAnnotationHash("webstore_install_helper"),
++      net::internal::ComputeAnnotationHash("translate_url_fetcher"),
++      net::internal::ComputeAnnotationHash("download_manager_resume"),
++      net::internal::ComputeAnnotationHash("render_view_context_menu"),
++      net::internal::ComputeAnnotationHash("renderer_initiated_download"),
++      net::internal::ComputeAnnotationHash("download_web_contents_frame"),
++      net::internal::ComputeAnnotationHash("parallel_download_job"),
++      net::internal::ComputeAnnotationHash("save_file_manager"),
++      net::internal::ComputeAnnotationHash("url_prevision_fetcher"),
++      net::internal::ComputeAnnotationHash("url_provision_fetcher"),
++  };
++  for (int32_t allowed : kAllowed) {
++    if (annotation == allowed) {
++      return false;
++    }
++  }
++  return true;
++}
++
+ }  // namespace
+ 
+ constexpr int URLLoaderFactory::kMaxKeepaliveConnections;
+@@ -211,6 +292,15 @@ void URLLoaderFactory::CreateLoaderAndStartWithSyncClient(
+   // have been rejected at the CorsURLLoader layer.
+   DCHECK(!resource_request.trusted_params || params_->is_trusted);
+ 
++  if (params_->process_id.is_browser() &&
++      AeriumBlocksBrowserRequest(resource_request,
++                                 traffic_annotation.unique_id_hash_code)) {
++    URLLoaderCompletionStatus status(net::ERR_BLOCKED_BY_CLIENT);
++    status.completion_time = base::TimeTicks::Now();
++    mojo::Remote<mojom::URLLoaderClient>(std::move(client))->OnComplete(status);
++    return;
++  }
++
+   if (resource_request.web_bundle_token_params.has_value() &&
+       resource_request.destination !=
+           network::mojom::RequestDestination::kWebBundle) {

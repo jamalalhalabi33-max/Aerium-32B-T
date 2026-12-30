@@ -1,0 +1,6 @@
+{
+  "name": "Aerium ARMv7",
+  "description": "32-bit Android (armeabi-v7a) source port, optimizations, and push-to-release GitHub Actions workflow for aerium-browser-core.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

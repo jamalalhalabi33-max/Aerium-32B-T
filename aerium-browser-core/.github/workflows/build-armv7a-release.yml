@@ -1,0 +1,131 @@
+# Copyright 2026 Aerium Browser ARMv7-A Port
+# SPDX-License-Identifier: GPL-3.0-only
+
+name: Build ARMv7-A Debug APK Release
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+    inputs:
+      jobs:
+        description: 'Parallel compile jobs (blank = auto from runner RAM/CPU)'
+        type: string
+        required: false
+        default: ''
+      pgo_phase:
+        description: 'PGO optimization phase (2 = android-arm32.pgo.txt, 0 = disabled)'
+        type: choice
+        options:
+          - '2'
+          - '0'
+        default: '2'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: armv7a-release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-armv7a:
+    name: Build & Release ARMv7-A Debug APK
+    runs-on: ${{ vars.AERIUM_ARMV7_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 360
+    env:
+      AERIUM_TARGET_CPU: arm
+      AERIUM_FLAVOR: core
+      AERIUM_UI_DIR: ''
+      AERIUM_APK_BASE: aerium-core
+      AERIUM_APK_SUFFIX: debug
+      AERIUM_SIGNING_MODE: debug
+      AERIUM_SKIP_DEBUG_ARCHIVE: '1'
+      NINJA_JOBS: ${{ inputs.jobs || '' }}
+      NINJA_KEEP_GOING: '0'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          submodules: false
+
+      - name: Maximize disk and swap on GitHub-hosted runner
+        if: runner.environment == 'github-hosted'
+        uses: easimon/maximize-build-space@v10
+        with:
+          root-reserve-mb: '16384'
+          temp-reserve-mb: '2048'
+          swap-size-mb: '6144'
+          remove-dotnet: 'true'
+          remove-android: 'true'
+          remove-haskell: 'true'
+          remove-codeql: 'true'
+          remove-docker-images: 'true'
+          build-mount-path: '${{ github.workspace }}/chromium'
+
+      - name: Reclaim extra root disk space
+        if: runner.environment == 'github-hosted'
+        shell: bash
+        run: |
+          for d in /opt/hostedtoolcache /usr/local/share/powershell /usr/share/swift; do
+            [ -e "$d" ] && sudo rm -rf "$d"
+          done
+          sudo apt-get clean || true
+          df -h /
+
+      - name: Validate build scripts and configure options
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x ./build.sh ./apply.sh
+          bash -n ./build.sh
+          bash -n ./lib.sh
+          VERSION="$(tr -d '[:space:]' < chromium.pin)"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=armv7a-v${VERSION}-b${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          if [ "${{ inputs.pgo_phase || '2' }}" = "0" ]; then
+            echo "AERIUM_EXTRA_ARGS=chrome_pgo_phase = 0" >> "$GITHUB_ENV"
+          fi
+          free -h || true
+          nproc || true
+          df -h . || true
+
+      - name: Build optimized ARMv7-A debug APK
+        shell: bash
+        run: ./build.sh
+
+      - name: Prepare release checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release
+          ls -lh *-armeabi-v7a-debug.apk
+          sha256sum *-armeabi-v7a-debug.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish debug APK to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          token: ${{ github.token }}
+          tag_name: ${{ steps.meta.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: Aerium Core ${{ steps.meta.outputs.version }} (ARMv7-A debug, build ${{ github.run_number }})
+          body: |
+            Automated 32-bit Android (`armeabi-v7a`) debug-signed build of `aerium-browser-core`.
+
+            - **Chromium version**: `${{ steps.meta.outputs.version }}`
+            - **Target ABI**: `armeabi-v7a` (`arm_version = 7`, `arm_arch = "armv7-a"`, `arm_use_thumb = true`, NEON enabled)
+            - **Optimizations**: `is_official_build = true`, ThinLTO, `-Os` + MLGO `arm32-size`, PGO phase `${{ inputs.pgo_phase || '2' }}` (`android-arm32.pgo.txt`), 32-bit memory-aware feature defaults (patch `0053` + `aerium_defaults.cc`)
+            - **Signing**: Generated Android debug keystore (no secrets required)
+            - **Minimum Android version**: Android 10 (API 29)
+            - **Artifacts**: Direct GitHub Release assets only (no GitHub Actions artifacts uploaded)
+          prerelease: true
+          draft: false
+          make_latest: false
+          fail_on_unmatched_files: true
+          files: |
+            release/*-armeabi-v7a-debug.apk
+            release/SHA256SUMS.txt

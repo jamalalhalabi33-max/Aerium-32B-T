@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Aerium ARMv7</string>
+    <string name="port_title">Aerium Core ARMv7-A Port</string>
+    <string name="port_subtitle">Chromium 160.0.8195.84 • armeabi-v7a • GitHub Releases CI</string>
+</resources>
